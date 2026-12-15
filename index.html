@@ -31,6 +31,9 @@
   .ev code { font:13px ui-monospace, Consolas, monospace; background:#0b0b0d; padding:1px 4px; border-radius:4px; }
   .empty, .msg { color:var(--dim); margin-top:24px; text-align:center; }
   .hidden { display:none !important; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; flex:1; }
+  .chip { background:var(--card); color:var(--text); border-color:var(--line); font-weight:400; padding:5px 10px; border-radius:999px; font-size:13px; }
+  .chip.off { color:var(--dim); text-decoration:line-through; opacity:.6; }
 </style>
 </head>
 <body>
@@ -55,7 +58,7 @@
 
   <section id="feed" class="hidden">
     <div class="row">
-      <select id="device"><option value="">Semua device</option></select>
+      <div id="people" class="chips"></div>
       <button id="more" class="ghost">Muat lebih lama</button>
     </div>
     <div id="list"></div>
@@ -78,6 +81,13 @@ const $ = (id) => document.getElementById(id);
 let events = [];          // newest first
 let oldest = null;
 let channel = null;
+const hiddenPeople = new Set(JSON.parse(localStorage.getItem("hiddenPeople") || "[]"));
+
+// A person = the session's git user name, or its device name if that is missing.
+function personOf(sessionId) {
+  const evs = events.filter((e) => e.session_id === sessionId);
+  return evs.find((e) => e.git_user)?.git_user ?? evs.find((e) => e.device)?.device ?? "?";
+}
 
 const fmtTime = (s) => new Date(s).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 const fmtDay = (s) => new Date(s).toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short" });
@@ -99,10 +109,14 @@ function label(e) {
 }
 
 function render() {
-  const dev = $("device").value;
-  const shown = events.filter((e) => !dev || e.device === dev);
+  const who = new Map();
+  const shown = events.filter((e) => {
+    if (!who.has(e.session_id)) who.set(e.session_id, personOf(e.session_id));
+    return !hiddenPeople.has(who.get(e.session_id));
+  });
   const list = $("list");
   list.textContent = "";
+  $("empty").textContent = events.length ? "Semua orang sedang disembunyikan. Klik namanya di atas untuk menampilkan lagi." : "Belum ada aktivitas. Begitu ada yang pakai Claude Code di repo ini, muncul di sini.";
   $("empty").classList.toggle("hidden", shown.length > 0);
 
   // Group consecutive events by session (newest session first).
@@ -110,7 +124,7 @@ function render() {
   for (const e of shown) {
     const g = groups[groups.length - 1];
     if (g && g.session === e.session_id) g.items.push(e);
-    else groups.push({ session: e.session_id, device: e.device, user: e.git_user, items: [e] });
+    else groups.push({ session: e.session_id, device: e.device, user: who.get(e.session_id), items: [e] });
   }
   for (const g of groups) {
     const box = document.createElement("div");
@@ -119,8 +133,8 @@ function render() {
     hd.className = "hd";
     const who = document.createElement("span");
     const b = document.createElement("b");
-    b.textContent = g.device ?? "device?";
-    who.append(b, g.user ? " · " + g.user : "");
+    b.textContent = g.user;
+    who.append(b, g.device && g.device !== g.user ? " · " + g.device : "");
     const when = document.createElement("span");
     when.textContent = fmtDay(g.items[0].created_at);
     hd.append(who, when);
@@ -151,12 +165,23 @@ function render() {
 }
 
 function refreshDevices() {
-  const sel = $("device");
-  const cur = sel.value;
-  const devs = [...new Set(events.map((e) => e.device).filter(Boolean))].sort();
-  sel.length = 1;
-  for (const d of devs) sel.add(new Option(d, d));
-  sel.value = devs.includes(cur) ? cur : "";
+  const box = $("people");
+  box.textContent = "";
+  const people = [...new Set(events.map((e) => personOf(e.session_id)))].sort();
+  if (people.length < 2 && !hiddenPeople.size) return;
+  for (const p of people) {
+    const b = document.createElement("button");
+    b.className = "chip" + (hiddenPeople.has(p) ? " off" : "");
+    b.textContent = p;
+    b.title = hiddenPeople.has(p) ? "Klik untuk tampilkan" : "Klik untuk sembunyikan";
+    b.onclick = () => {
+      hiddenPeople.has(p) ? hiddenPeople.delete(p) : hiddenPeople.add(p);
+      localStorage.setItem("hiddenPeople", JSON.stringify([...hiddenPeople]));
+      refreshDevices();
+      render();
+    };
+    box.append(b);
+  }
 }
 
 async function load(older = false) {
@@ -209,7 +234,6 @@ $("loginForm").addEventListener("submit", async (ev) => {
   $("loginMsg").textContent = error ? "Gagal: " + error.message : "Link terkirim. Buka email di HP ini lalu klik link-nya.";
 });
 $("logout").addEventListener("click", () => sb.auth.signOut());
-$("device").addEventListener("change", render);
 $("more").addEventListener("click", () => load(true));
 
 let lastUser;
